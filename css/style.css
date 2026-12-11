@@ -372,3 +372,12 @@ body { -webkit-font-smoothing: antialiased; }
 .tbl.trade th, .tbl.trade td { padding: 4px 3px; } .tbl.trade small { font-size: 10px; }
 .gauge em.lo { bottom: auto; top: 100%; margin: 4px 0 0; }
 .gauge { margin-bottom: 26px; }
+/* ---- v3: game plan, legs, analysis, slots ---- */
+.chip.good { background: #15301f; color: #8fe0a8; } .chip.bad { background: #3a1a1a; color: #ff9e9a; } .chip.warn { background: #3a3010; color: #ffd54f; }
+.ana { margin: 10px 0 14px; padding: 10px 12px; background: #151c2b; border-radius: 10px; border-left: 4px solid var(--accent, #4fc3f7); }
+.ana.won { border-left-color: var(--good); } .ana.lost { border-left-color: var(--bad); }
+.ana h4 { margin: 0 0 6px; } .ana .tbl { margin: 6px 0; } .ana td.imp { font-weight: 700; }
+.ana ul { margin: 6px 0 0; padding-left: 18px; } .ana li { margin: 2px 0; } .ana li.g::marker { color: var(--good); } .ana li.b::marker { color: var(--bad); }
+.slots { max-width: 760px; margin: 12px auto 0; } .slots .slot { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #151c2b; border-radius: 10px; margin: 6px 0; border-left: 4px solid var(--tc, #4fc3f7); }
+.slots .slot .grow { flex: 1; }
+.fired h1 { color: var(--bad); } .fired .jobs { display: grid; gap: 8px; margin: 12px 0; }

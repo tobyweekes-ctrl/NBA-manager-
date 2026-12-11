@@ -50,9 +50,13 @@
       const tac = Object.assign({ pace: 0, focus: 'balanced', def: 'man', dbl: false }, t.tactics || {});
       const rot = t.rotation || { starters: [], minutes: {} };
       const players = src.players.filter(p => !p.inj || p.inj.games <= 0).map(p => ({
-        p, pid: p.id, side: idx, on: false, sec: 0, energy: 100, boost: 0, out: false, b: newBox(), target: rot.minutes[p.id] || 0,
+        p, pid: p.id, side: idx, on: false, sec: 0, energy: 100 - U.clamp(p.fat || 0, 0, 30), e0: 100 - U.clamp(p.fat || 0, 0, 30), boost: 0, mor: U.clamp(((p.mood ?? 65) - 60) * 0.00015, -0.008, 0.005), out: false, b: newBox(), target: rot.minutes[p.id] || 0,
       }));
-      const side = { idx, team: t, tac, rot, players, timeouts: 7, boost: 0, defBoost: 0, run: 0, teamFouls: 0, autoSubs: true, manualUntil: -1, star: null };
+      // rest: back-to-back legs, travel. chem: team morale/chemistry (-1..1)
+      const rest = src.rest || {};
+      const legs = (rest.b2b ? 0.011 : 0) + (rest.b2b && rest.travel ? 0.004 : 0) + (rest.days >= 3 ? -0.003 : 0);
+      const chem = U.clamp(src.chem || 0, -1, 1);
+      const side = { idx, team: t, tac, rot, players, timeouts: 7, boost: 0, defBoost: 0, run: 0, teamFouls: 0, autoSubs: true, manualUntil: -1, star: null, legs, chem, rest, stats: { fb: 0, fbPts: 0, tovForced: 0, openLooks: 0, paint: 0 } };
       this.prepareTargets(side);
       side.star = players.slice().sort((a, b) => (b.p.usg * b.p.ovr) - (a.p.usg * a.p.ovr))[0];
       return side;
@@ -156,6 +160,13 @@
     // ---------- helpers ----------
     teamAvg(list, k) { return list.reduce((s, rp) => s + rp.p.a[k], 0) / list.length; }
     fatigue(rp) { return 1 - Math.max(0, 72 - rp.energy) * 0.005; }
+    // what a five-man unit is good at: spacing, athleticism, passing, ball security, size
+    profile(list) {
+      let sh = 0, ath = 0, pas = 0, hnd = 0, tp = 0, hgt = 0;
+      for (const rp of list) { const a = rp.p.a; if (GameSim.isShooter(rp.p)) sh++; ath += a.ath; pas += a.pas; hnd += a.hnd; tp += a.tp; hgt += rp.p.hgt; }
+      const n = list.length || 1;
+      return { sh, sp: U.clamp(sh - 2.5, -2.5, 2.5), ath: ath / n, pas: pas / n, hnd: hnd / n, tp: tp / n, hgt: hgt / n };
+    }
 
     choosePlayer(list, wf) { return U.wpick(list, wf); }
 
@@ -179,21 +190,44 @@
       if (leader) this.lastLeader = leader;
     }
 
-    shotProb(O, D, shooter, defender, rim, zone, offList, defList) {
+    shotProb(O, D, shooter, defender, rim, zone, offList, defList, op, dp) {
       const a = shooter.p.a;
+      op = op || this.profile(offList); dp = dp || this.profile(defList);
       let p;
       if (zone === 'three') p = 0.358 + (a.tp - 70) * 0.0042 - (defender.p.a.pd - 65) * 0.0013;
       else if (zone === 'mid') p = 0.405 + (a.mid - 70) * 0.0040 - (defender.p.a.pd - 65) * 0.0013;
-      else p = 0.612 + (a.ins - 70) * 0.0042 + (a.ath - 70) * 0.0012 - (rim.p.a.id - 65) * 0.0018 + (shooter.p.hgt - 79) * 0.003;
+      else p = 0.612 + (a.ins - 70) * 0.0042 + (a.ath - 70) * 0.0012 - (rim.p.a.id - 65) * 0.0018 + (shooter.p.hgt - 79) * 0.002;
       p *= this.fatigue(shooter);
-      p += O.boost + shooter.boost - D.defBoost;
+      p += O.boost + shooter.boost + shooter.mor - D.defBoost - O.legs * 0.6 + D.legs * 0.4 + O.chem * 0.006;
       if (O.idx === 0) p += 0.012;
       if (O.run >= 8) p += 0.01;
-      if (D.tac.def === 'zone') p += zone === 'three' ? 0.018 : zone === 'rim' ? -0.03 : 0.005;
+      // spacing: non-shooters let defenders sag into the paint
+      if (zone === 'rim') p += op.sp * 0.011; else if (zone === 'mid') p += op.sp * 0.004;
+      // size/strength mismatch against the primary defender
+      const dh = U.clamp(shooter.p.hgt - defender.p.hgt, -5, 5), dw = U.clamp(((shooter.p.wgt || 215) - (defender.p.wgt || 215)) / 10, -4, 4);
+      p += zone === 'rim' ? dh * 0.003 + dw * 0.002 : zone === 'mid' ? dh * 0.004 : dh * 0.0015;
+      // offensive focus
+      const f = O.tac.focus;
+      if (f === 'perimeter' && zone === 'three') p += 0.004 + op.sp * 0.007 + (a.tp < 70 ? -0.015 : 0);
+      // feeding the post only pays when your scorers out-muscle their rim protection and the floor is spaced
+      if (f === 'inside' && zone === 'rim') p += -0.024 + (a.ins - rim.p.a.id) * 0.0009 + Math.min(0, op.sp) * 0.008;
+      if (f === 'star' && shooter === O.star) p -= 0.012; // the defence knows where it's going
+      // defensive scheme
+      if (D.tac.def === 'zone') {
+        if (zone === 'three') p += 0.004 + (op.tp - 72) * 0.0018 + (op.pas - 65) * 0.0005;
+        else if (zone === 'rim') p += -0.03 + (op.pas - 65) * 0.0006;
+        else p += 0.005 + (op.pas - 65) * 0.0004;
+      }
       if (D.tac.def === 'press' && zone === 'rim') p += 0.02;
-      if (D.tac.dbl && O.star && shooter === O.star) p -= 0.04;
-      if (D.tac.dbl && O.star && shooter !== O.star && zone === 'three') p += 0.02;
-      if (this.fastBreak && zone === 'rim') p += 0.12;
+      // doubling the star frees his teammates (more so with shooters and passers)
+      if (D.tac.dbl && O.star && O.star.on) {
+        if (shooter === O.star) p -= 0.045;
+        else if (zone !== 'mid') p += (zone === 'three' ? 1 : 0.6) * (0.012 + op.sp * 0.004 + (O.star.p.a.pas - 65) * 0.0005);
+      }
+      // half-court execution under a slow pace; transition quality depends on athleticism
+      // early offence: athletes attack before the defence is set
+      if (O.tac.pace > 0 && !this.fastBreak) p += O.tac.pace * (op.ath - 73) * 0.0007;
+      if (this.fastBreak && zone === 'rim') p += 0.11 + (op.ath - 72) * 0.001;
       // clutch pressure
       if (this.q >= 4 && this.clock < 120 && Math.abs(this.score[0] - this.score[1]) <= 5) p += (a.iq - 70) * 0.001 - 0.015;
       return U.clamp(p, 0.05, 0.92);
@@ -207,6 +241,7 @@
       if (this.deadBall) this.autoSubs(rec);
       this.deadBall = false;
       const offList = this.on(O.idx), defList = this.on(D.idx);
+      const op = this.profile(offList), dp = this.profile(defList);
       rec.lineups = [this.on(0).map(rp => rp.pid), this.on(1).map(rp => rp.pid)];
 
       // duration
@@ -222,6 +257,7 @@
       if (dur >= this.clock) { dur = this.clock; buzzer = true; }
 
       let t = 0;
+      if (this.fastBreak) O.stats.fb++;
       const handler = this.choosePlayer(offList, rp => Math.pow(rp.p.a.hnd, 3) * (U.posOrder[rp.p.pos] <= 1 ? 2 : 1));
       rec.handler = handler.pid;
 
@@ -248,9 +284,11 @@
 
       // turnover
       let toP = 0.128 + (70 - handler.p.a.hnd) * 0.0012 + (68 - this.teamAvg(offList, 'iq')) * 0.0012 + (this.teamAvg(defList, 'stl') - 62) * 0.0018;
-      if (D.tac.def === 'press') toP += 0.03;
-      if (D.tac.def === 'zone') toP += 0.006;
-      if (O.tac.pace > 0) toP += 0.005 * O.tac.pace;
+      // the press works with athletes against shaky ball-handlers
+      if (D.tac.def === 'press') toP += 0.014 + (dp.ath - 72) * 0.0016 + (66 - op.hnd) * 0.0014;
+      if (D.tac.def === 'zone') toP += 0.006 - (op.pas - 65) * 0.0003;
+      if (O.tac.pace > 0) toP += 0.003 * O.tac.pace;
+      toP -= O.chem * 0.004;
       toP -= O.calm || 0;
       if (!forced && U.chance(U.clamp(toP, 0.06, 0.25))) {
         const culprit = U.chance(0.55) ? handler : this.choosePlayer(offList, rp => rp.p.usg);
@@ -259,12 +297,12 @@
         dur = Math.min(dur, U.r(3, 12)); if (dur >= this.clock) dur = this.clock;
         if (steal) {
           const stealer = this.choosePlayer(defList, rp => Math.pow(rp.p.a.stl, 3));
-          stealer.b.stl++;
+          stealer.b.stl++; D.stats.tovForced++;
           rec.acts.push({ type: 'pass', from: handler.pid, to: culprit.pid });
           rec.acts.push({ type: 'to', p: culprit.pid, stl: stealer.pid });
-          return end(false, U.chance(0.55));
+          return end(false, U.chance(U.clamp(0.5 + D.tac.pace * 0.05 + (dp.ath - 72) * 0.006, 0.3, 0.8)));
         }
-        rec.acts.push({ type: 'to', p: culprit.pid });
+        rec.acts.push({ type: 'to', p: culprit.pid }); D.stats.tovForced++;
         return end(true);
       }
 
@@ -293,19 +331,19 @@
         const defender = this.matchup(offList, defList, shooter);
         const rim = defList.slice().sort((a, b) => (b.p.a.blk + b.p.a.id) - (a.p.a.blk + a.p.a.id))[0];
         // passes leading to the shot (for animation + assists)
-        const passer = !putback && offList.length > 1 && U.chance(0.9) ? this.choosePlayer(offList.filter(x => x !== shooter), rp => Math.pow(rp.p.a.pas, 4) * (rp === handler ? 1.6 : 1)) : null;
+        const passer = !putback && offList.length > 1 && U.chance(0.9) ? this.choosePlayer(offList.filter(x => x !== shooter), rp => Math.pow(rp.p.a.pas, 4) * (rp === handler ? 1.6 : 1) * (D.tac.dbl && rp === O.star ? 2.2 : 1)) : null;
         if (!putback) {
           if (handler !== shooter && passer && passer !== handler) rec.acts.push({ type: 'pass', from: handler.pid, to: passer.pid });
           if (passer) rec.acts.push({ type: 'pass', from: (passer !== handler ? passer : handler).pid, to: shooter.pid });
           else if (handler !== shooter) rec.acts.push({ type: 'pass', from: handler.pid, to: shooter.pid });
         }
-        let p = this.shotProb(O, D, shooter, defender, rim, zone, offList, defList);
+        let p = this.shotProb(O, D, shooter, defender, rim, zone, offList, defList, op, dp);
         if (buzzer && dur < 2.5) p *= 0.45;
         const pts = zone === 'three' ? 3 : 2;
         // block
         let blockP = zone === 'rim' ? 0.055 + (rim.p.a.blk - 55) * 0.0022 : 0.018 + (defender.p.a.blk - 55) * 0.0005;
         // shooting foul
-        let foulP = zone === 'rim' ? 0.11 + shooter.p.ftr * 0.26 : zone === 'mid' ? 0.045 + shooter.p.ftr * 0.06 : 0.016;
+        let foulP = zone === 'rim' ? (0.11 + shooter.p.ftr * 0.26) * (O.tac.focus === 'inside' ? 1.12 : 1) : zone === 'mid' ? 0.045 + shooter.p.ftr * 0.06 : 0.016;
         if (forced) { blockP = 0; foulP = 0; }
         const shot = { type: 'shot', p: shooter.pid, zone, pts, def: defender.pid, putback };
         shooter.b.fga++; if (zone === 'three') shooter.b.tpa++;
@@ -338,6 +376,8 @@
           if (made) {
             shooter.b.fgm++; shooter.b.pts += pts; if (pts === 3) shooter.b.tpm++;
             this.addPts(O.idx, pts);
+            if (this.fastBreak) O.stats.fbPts += pts;
+            if (zone === 'rim') O.stats.paint += pts;
             const astP = zone === 'three' ? 0.88 : zone === 'mid' ? 0.58 : putback ? 0.18 : 0.70;
             if (passer && U.chance(astP)) { passer.b.ast++; shot.ast = passer.pid; }
             if (forced) shot.clutch = true;
@@ -350,6 +390,8 @@
         // rebound
         let orbP = 0.245 + (this.teamAvg(offList, 'orb') - this.teamAvg(defList, 'drb')) * 0.004;
         if (zone === 'three') orbP += 0.02;
+        if (D.tac.def === 'zone') orbP += 0.02;
+        orbP += (op.hgt - dp.hgt) * 0.006;
         if (buzzer) { // time expired
           const reb = this.choosePlayer(defList, rp => Math.pow(rp.p.a.drb, 2));
           reb.b.drb++; rec.acts.push({ type: 'reb', p: reb.pid, off: false });
@@ -365,16 +407,16 @@
         }
         const reb = this.choosePlayer(defList, rp => Math.pow(rp.p.a.drb, 2.5));
         reb.b.drb++; rec.acts.push({ type: 'reb', p: reb.pid, off: false });
-        return end(false, U.chance(0.16));
+        return end(false, U.chance(U.clamp(0.15 * (1 + D.tac.pace * 0.3) * U.clamp((dp.ath - 62) / 10, 0.6, 1.6), 0.05, 0.4)));
       }
       return end(false);
     }
 
     pickShooter(O, D, offList, putback) {
       return this.choosePlayer(offList, rp => {
-        let w = Math.pow(rp.p.usg, 1.3) * Math.pow(rp.p.ovr / 75, 1.2) * this.fatigue(rp);
+        let w = Math.pow(rp.p.usg, 0.85) * Math.pow(rp.p.ovr / 75, 0.5) * this.fatigue(rp);
         if (putback) w = Math.pow(rp.p.a.orb, 2) * (isBig(rp.p) ? 2 : 1);
-        if (O.tac.focus === 'star' && rp === O.star) w *= 1.7;
+        if (O.tac.focus === 'star' && rp === O.star) w *= 1.22;
         if (O.tac.focus === 'inside' && isBig(rp.p)) w *= 1.35;
         if (O.tac.focus === 'perimeter' && rp.p.t3 > 0.35) w *= 1.25;
         if (D.tac.dbl && rp === O.star) w *= 0.65;
@@ -423,15 +465,17 @@
       this.clock -= dur; this.elapsed += dur;
       const m = dur / 60;
       for (const side of this.sides) {
-        const press = side.tac.def === 'press' ? 1.3 : 1;
         const paceF = 1 + side.tac.pace * 0.06;
+        const legs = 1 + side.legs * 6;
         for (const rp of side.players) {
           if (rp.on) {
             rp.sec += dur; rp.b.sec += dur;
-            rp.energy -= m * (1.35 + (85 - rp.p.a.sta) * 0.035) * press * paceF;
+            const press = side.tac.def === 'press' ? 1.38 - (rp.p.a.ath - 70) * 0.006 : 1;
+            const load = side.tac.focus === 'star' && rp === side.star ? 1.1 : 1;
+            rp.energy -= m * (1.35 + (85 - rp.p.a.sta) * 0.035) * press * paceF * legs * load;
             if (rp.energy < 25) rp.energy = 25;
             // in-game injury
-            if (!rp.out && U.chance(0.00009 * dur / 14)) {
+            if (!rp.out && U.chance(0.00009 * dur / 14 * (1 + Math.max(0, 70 - rp.energy) * 0.03 + Math.max(0, 100 - rp.e0) * 0.02))) {
               rp.out = true;
               const g = U.chance(0.6) ? U.ri(1, 5) : U.chance(0.75) ? U.ri(6, 18) : U.ri(19, 55);
               const type = U.pick(['Ankle sprain', 'Knee soreness', 'Hamstring strain', 'Back spasms', 'Calf strain', 'Groin strain', 'Wrist sprain', 'Concussion protocol', 'Foot soreness', 'Hip contusion', 'Shoulder sprain']);
@@ -533,11 +577,40 @@
       return {
         hs: this.score[0], as: this.score[1], ot: Math.max(0, this.q - 4), q: this.qScores,
         box: [this.boxLines(0), this.boxLines(1)], injuries: this.injuries, leadChanges: this.leadChanges,
+        tstats: this.sides.map(s => Object.assign({ tac: Object.assign({}, s.tac), legs: s.legs, chem: s.chem }, s.stats)),
       };
     }
   }
 
   GameSim.BOX_KEYS = BOX_KEYS;
+  GameSim.isShooter = p => p.a.tp >= 74 || (p.a.tp >= 69 && p.t3 >= 0.38);
+  // assistant coach: pick a game plan that suits this roster against that opponent
+  GameSim.suggestTactics = function (own, opp, rot) {
+    const top = (list, r) => list.filter(p => !p.inj || p.inj.games <= 0).sort((a, b) => ((r && r.minutes[b.id]) || b.ovr / 3) - ((r && r.minutes[a.id]) || a.ovr / 3)).slice(0, 8);
+    const me = top(own, rot), op = top(opp);
+    if (me.length < 5 || op.length < 5) return { pace: 0, focus: 'balanced', def: 'man', dbl: false, why: [] };
+    const avg = (l, f) => l.reduce((s, p) => s + f(p), 0) / l.length;
+    const why = [];
+    const sh = me.filter(GameSim.isShooter).length, osh = op.filter(GameSim.isShooter).length;
+    const ath = avg(me, p => p.a.ath), hnd = avg(op, p => p.a.hnd), otp = avg(op, p => p.a.tp);
+    const byO = me.slice().sort((a, b) => b.ovr - a.ovr), oO = op.slice().sort((a, b) => b.ovr - a.ovr);
+    const bigs = me.filter(p => (p.pos === 'C' || p.pos === 'PF') && p.a.ins >= 72).length;
+    const oRim = Math.max(...op.slice(0, 6).map(p => p.a.id + p.a.blk)) / 2;
+    const depth = byO[7] ? byO[7].ovr : 60;
+    let focus = 'balanced';
+    if (sh >= 6) { focus = 'perimeter'; why.push(sh + ' shooters in the rotation'); }
+    else if (byO[0].ovr - byO[2].ovr >= 13 && byO[0].usg >= 31) { focus = 'star'; why.push(byO[0].name + ' is the clear first option'); }
+    else if (bigs >= 2 && oRim < 64 && sh <= 3) { focus = 'inside'; why.push('their rim protection is weak'); }
+    let def = 'man';
+    if (otp < 62 && osh <= 2) { def = 'zone'; why.push('they lack shooting, so pack the paint'); }
+    else if (ath >= 77 && depth >= 70 && hnd < 63) { def = 'press'; why.push('athletic, deep roster against loose handles'); }
+    const dbl = oO[0].ovr - oO[1].ovr >= 9 && oO[0].ovr >= 88 && osh <= 2;
+    if (dbl) why.push('double ' + oO[0].name + ': their shooters can\'t punish it');
+    let pace = 0;
+    if (ath >= 78 && depth >= 72) { pace = 1; why.push('push the pace with athletes'); }
+    else if (ath < 69 || avg(me, p => p.age) >= 31) { pace = -1; why.push('slow it down to save legs'); }
+    return { pace, focus, def, dbl, why };
+  };
   GameSim.QLEN = QLEN;
   root.GameSim = GameSim;
   if (typeof module !== 'undefined') module.exports = GameSim;

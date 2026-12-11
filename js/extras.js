@@ -229,7 +229,7 @@ const X = (() => {
     const round = rank <= 2 ? 5 : rank <= 5 ? 4 : rank <= 9 ? 3 : rank <= 14 ? 2 : rank <= 20 ? 1 : 0;
     const youth = rank > 20;
     const prev = g.owner;
-    g.owner = { conf: prev ? prev.conf : 60, season: g.season, wins, round, youth, rank, history: prev ? prev.history : [] };
+    g.owner = { conf: prev ? prev.conf : 60, season: g.season, wins, round, youth, rank, history: prev ? prev.history : [], seasons: prev ? prev.seasons || 0 : 0 };
     if (!migrateOnly) {
       const goal = `${wins}+ wins · ${GOAL_NAME[round]}${youth && round ? ' · develop young players' : ''}${rank <= 10 ? '' : ' · stay under the luxury tax'}`;
       L.inbox('owner', `Owner's expectations for ${g.season - 1}-${String(g.season).slice(2)}`, `Our roster ranks #${rank} in the league on paper. I expect: ${goal}. Owner confidence: ${Math.round(g.owner.conf)}/100.`);
@@ -266,7 +266,15 @@ const X = (() => {
     o.history.push({ s: g.season, w: st.w, l: st.l, r, conf: Math.round(o.conf), goal: `${o.wins}+ W, ${GOAL_NAME[o.round]}` });
     const verdict = d >= 10 ? 'I am thrilled with this season.' : d >= 0 ? 'A solid season. Keep building.' : d > -10 ? 'I expected more than this.' : 'This season was a failure.';
     let body = `${st.w}-${st.l}, ${RESULT_NAME[r].toLowerCase()}. Goal was ${o.wins}+ wins and "${GOAL_NAME[o.round]}". ${verdict} Confidence ${d >= 0 ? 'up' : 'down'} ${Math.abs(Math.round(d))} to ${Math.round(o.conf)}/100.`;
-    if (o.conf < 15) body += ' You are on the hot seat. In a real front office you would be fired after another season like this.';
+    o.seasons = (o.seasons || 0) + 1;
+    if (o.conf < 12 && o.seasons >= 2 && g.settings.firing !== false) {
+      g.fired = { season: g.season, offers: L.jobOffers() };
+      body += ' I have decided to make a change. You are relieved of your duties, effective immediately.';
+      L.inbox('owner', 'You have been fired', body);
+      L.news(`${L.team(g.userTid).full} fire their general manager after a ${st.w}-${st.l} season.`, 'big');
+      return;
+    }
+    if (o.conf < 20) body += ' You are on the hot seat. Another season like this and you will be fired.';
     L.inbox('owner', 'End-of-season review from ownership', body);
   }
   function ownerPulse() {
@@ -277,6 +285,55 @@ const X = (() => {
     const tone = pace >= o.wins + 3 ? 'pleased' : pace >= o.wins - 3 ? 'satisfied' : pace >= o.wins - 10 ? 'concerned' : 'unhappy';
     o.mood = tone;
     if (tone === 'concerned' || tone === 'unhappy' || g.day % 60 < 30) L.inbox('owner', `Owner check-in: ${tone}`, `We're ${st.w}-${st.l}, on pace for ${pace} wins (goal ${o.wins}). ${tone === 'unhappy' ? 'Something has to change.' : tone === 'concerned' ? 'Find a way to turn this around.' : 'Keep it up.'}`);
+  }
+
+  // ---------- post-game analysis: why did we win or lose? ----------
+  // box line: [pid, sec, pts, fgm, fga, tpm, tpa, ftm, fta, orb, drb, ast, stl, blk, tov, pf, pm, gs]
+  function analyze(gm) {
+    const g = G();
+    if (!gm || !gm.box || !gm.box[0] || !gm.box[1]) return null;
+    const us = gm.h === g.userTid ? 0 : gm.a === g.userTid ? 1 : 0, them = 1 - us;
+    const tot = lines => lines.reduce((a, l) => { for (let i = 2; i <= 15; i++) a[i] += l[i]; return a; }, new Array(18).fill(0));
+    const A = tot(gm.box[us]), B = tot(gm.box[them]);
+    const score = [us ? gm.as : gm.hs, us ? gm.hs : gm.as], won = score[0] > score[1];
+    const usT = L.team(us ? gm.a : gm.h), thT = L.team(us ? gm.h : gm.a);
+    const efg = t => t[4] ? (t[3] + 0.5 * t[5]) / t[4] : 0;
+    const poss = t => t[4] - t[9] + t[14] + 0.44 * t[8];
+    const P0 = (poss(A) + poss(B)) / 2;
+    // the four factors, each converted to an approximate points swing
+    const f = [
+      { k: 'Shooting (eFG%)', us: (efg(A) * 100).toFixed(1) + '%', them: (efg(B) * 100).toFixed(1) + '%', pts: (efg(A) - efg(B)) * ((A[4] + B[4]) / 2) * 2 },
+      { k: 'Turnovers', us: A[14], them: B[14], pts: (B[14] - A[14]) * 1.1 },
+      { k: 'Offensive rebounds', us: A[9], them: B[9], pts: (A[9] - B[9]) * 1.05 },
+      { k: 'Free throws made', us: A[7] + '/' + A[8], them: B[7] + '/' + B[8], pts: A[7] - B[7] },
+    ].map(x => Object.assign(x, { pts: Math.round(x.pts * 10) / 10 }));
+    const sorted = f.slice().sort((a, b) => (won ? b.pts - a.pts : a.pts - b.pts));
+    const key = sorted[0];
+    const notes = [];
+    const ana = gm.ana || [];
+    const mine = ana[us] || {}, opp = ana[them] || {};
+    const pct = (m, a) => a ? Math.round(m / a * 100) : 0;
+    if (opp.tac && opp.tac.def === 'zone') notes.push([A[5] / Math.max(1, A[6]) >= 0.37 ? 1 : -1, `${thT.abbr} played zone: you went ${A[5]}/${A[6]} from three (${pct(A[5], A[6])}%). ${A[5] / Math.max(1, A[6]) >= 0.37 ? 'Your shooters punished it.' : 'Without spacing, the zone smothered your drives.'}`]);
+    if (mine.tac && mine.tac.def === 'zone') notes.push([B[5] / Math.max(1, B[6]) < 0.35 ? 1 : -1, `Your zone held ${thT.abbr} to ${B[5]}/${B[6]} from three (${pct(B[5], B[6])}%).`]);
+    if (mine.tac && mine.tac.def === 'press') notes.push([mine.tf >= 15 ? 1 : -1, `Your press forced ${mine.tf || B[14]} turnovers${mine.tf >= 15 ? ' and wore them down' : ', but it gave up easy baskets and tired your legs'}.`]);
+    if (opp.tac && opp.tac.def === 'press') notes.push([A[14] <= 13 ? 1 : -1, `${thT.abbr}'s press: you turned it over ${A[14]} times.`]);
+    if (opp.tac && opp.tac.dbl) notes.push([A[11] >= 26 ? 1 : -1, `${thT.abbr} doubled your best scorer; you found the open man for ${A[11]} assists.`]);
+    if (mine.tac && mine.tac.dbl) notes.push([0, `You doubled their star; their supporting cast scored ${B[2] - Math.max(...gm.box[them].map(l => l[2]))} points.`]);
+    if ((mine.fbPts || 0) - (opp.fbPts || 0) >= 8) notes.push([1, `Transition: ${mine.fbPts} fast-break points to ${opp.fbPts || 0}.`]);
+    else if ((opp.fbPts || 0) - (mine.fbPts || 0) >= 8) notes.push([-1, `${thT.abbr} ran you off the floor: ${opp.fbPts} fast-break points to ${mine.fbPts || 0}.`]);
+    if (Math.abs((mine.paint || 0) - (opp.paint || 0)) >= 10) notes.push([mine.paint > opp.paint ? 1 : -1, `Points at the rim: ${mine.paint || 0} to ${opp.paint || 0}.`]);
+    if (mine.legs > 0.005) notes.push([-1, 'Tired legs: second night of a back-to-back' + (mine.legs > 0.012 ? ' after travel' : '') + '.']);
+    if (opp.legs > 0.005) notes.push([1, `${thT.abbr} were on the second night of a back-to-back.`]);
+    if (mine.chem <= -0.35) notes.push([-1, 'Low morale in the locker room is costing you on the floor.']);
+    else if (mine.chem >= 0.45) notes.push([1, 'Great team chemistry: the locker room is buying in.']);
+    const bench = l => l.filter(x => !x[17]).reduce((s, x) => s + x[2], 0);
+    const bd = bench(gm.box[us]) - bench(gm.box[them]);
+    if (Math.abs(bd) >= 15) notes.push([bd > 0 ? 1 : -1, `Bench scoring: ${bench(gm.box[us])} to ${bench(gm.box[them])}.`]);
+    const gs = l => l[2] + 0.4 * l[3] - 0.7 * l[4] - 0.4 * (l[8] - l[7]) + 0.7 * l[9] + 0.3 * l[10] + 0.7 * l[11] + l[12] + 0.7 * l[13] - l[14] - 0.4 * l[15];
+    const pog = gm.box[us].concat(gm.box[them]).slice().sort((a, b) => gs(b) - gs(a))[0];
+    const pp = pog && L.P(pog[0]);
+    const headline = (won ? 'Won it on ' : 'Lost it on ') + key.k.toLowerCase().replace(' (efg%)', '') + ` (${key.pts > 0 ? '+' : ''}${key.pts} pts swing)`;
+    return { won, headline, factors: f, notes, pog: pp ? `${pp.name}: ${pog[2]} pts, ${pog[9] + pog[10]} reb, ${pog[11]} ast` : '', usAbbr: usT.abbr, themAbbr: thT.abbr };
   }
 
   // ---------- awards ----------
@@ -342,7 +399,7 @@ const X = (() => {
       const s = p.st[String(g.season)];
       const mpg = s && s.g ? s.sec / 60 / s.g : 0;
       let d = 0;
-      if (p.age <= 24 && p.pot > p.ovr && U.chance(0.18 + (p.pot - p.ovr) * 0.012 + Math.min(0.12, mpg / 250) + (p.focus && p.focus !== 'balanced' ? 0.04 : 0))) d = 1;
+      if (p.age <= 24 && p.pot > p.ovr && U.chance(0.12 + (p.pot - p.ovr) * 0.01 + Math.min(0.12, mpg / 250) + (p.focus && p.focus !== 'balanced' ? 0.04 : 0))) d = 1;
       else if (p.age >= 32 && U.chance(0.12 + (p.age - 32) * 0.04)) d = -1;
       if (!d) continue;
       p.ovr = U.clamp(p.ovr + d, 40, 99);
@@ -406,6 +463,6 @@ const X = (() => {
     if (g.day === g.deadlineDay - 7) L.inbox('league', 'Trade deadline in one week', `The deadline is ${U.fmtDate(L.dateOf(g.deadlineDay), { month: 'long', day: 'numeric' })}. AI teams are more active now: contenders are buying, rebuilders are selling.`);
   }
 
-  return { LABEL, archetype, strengths, weaknesses, proComp, enrichProspect, combine, mediaRanks, FOCUS, focusWeights, moodParts, moodTarget, moodLabel, moodWeekly, talk, expectedMin, newSeasonSetup, seasonReview, userRoundReached, ROUND_NAME, GOAL_NAME, RESULT_NAME, allStar, awards, monthlyDevelopment, extAsk, canExtend, extend, powerRankings, daily, statScore };
+  return { analyze, LABEL, archetype, strengths, weaknesses, proComp, enrichProspect, combine, mediaRanks, FOCUS, focusWeights, moodParts, moodTarget, moodLabel, moodWeekly, talk, expectedMin, newSeasonSetup, seasonReview, userRoundReached, ROUND_NAME, GOAL_NAME, RESULT_NAME, allStar, awards, monthlyDevelopment, extAsk, canExtend, extend, powerRankings, daily, statScore };
 })();
 if (typeof module !== 'undefined') module.exports = X;

@@ -34,6 +34,14 @@ No install or build step: open `index.html` in Chrome/Edge/Firefox/Safari (or se
 - **3 clutch moments per game**: pick a shooter and shot type, then release inside the green window.
   The window gets smaller for harder shots (rim → mid → three), later in the game and in closer games, and bigger for better shooters.
 
+## Simulation depth (v3)
+- **Tactics depend on personnel**: spacing (non-shooters clog the lane), size/strength mismatches, zone vs. shooting/passing, press vs. athleticism and ball-handling, pace vs. athleticism, and doubles that open up shooters. The rotation page has an assistant's game plan for each opponent. The live Tactics panel reads the current matchup.
+- **Rest & fatigue**: back-to-backs and travel cost teams (they win ~43% against rested opponents). Heavy minutes carry fatigue into the next games and raise injury risk. AI teams rest old stars on back-to-backs.
+- **Consequences**: team chemistry and player mood slightly affect performance. Ownership can fire you after repeated failure and other clubs offer you a job (sandbox toggle in Settings).
+- **Post-game analysis**: the four factors converted into points, plus notes on schemes, transition, the paint, bench and rest.
+- **Calibrated over decades**: top scorers land around 30–34 ppg, AI stars play ~34–36 mpg, and league talent (mean OVR, the 90+ club) stays stable across 10+ seasons.
+- **Saves**: IndexedDB save slots with automatic backups at each phase of the season (falls back to localStorage).
+
 ## Rebuilding the data
 `tools/build_data.py` regenerates `js/data.js` from ESPN roster JSON and Basketball-Reference stats/contract pages
 (see the docstring for the input files).

@@ -419,7 +419,24 @@ const Live = (() => {
       <div><b>Pace</b><div class="seg">${b('pace', -2, 'Grind')}${b('pace', -1, 'Slow')}${b('pace', 0, 'Normal')}${b('pace', 1, 'Fast')}${b('pace', 2, 'Run & gun')}</div></div>
       <div><b>Offense</b><div class="seg">${b('focus', 'balanced', 'Balanced')}${b('focus', 'inside', 'Inside')}${b('focus', 'perimeter', 'Threes')}${b('focus', 'star', 'Feed ' + esc(nm(S.sim.sides[S.user].star.pid)))}</div></div>
       <div><b>Defense</b><div class="seg">${b('def', 'man', 'Man')}${b('def', 'zone', 'Zone')}${b('def', 'press', 'Press')}</div></div>
-      <div><b>Double-team ${esc(nm(S.sim.sides[1 - S.user].star.pid))}</b><div class="seg">${b('dbl', 'true', 'Yes')}${b('dbl', 'false', 'No')}</div></div></div>`;
+      <div><b>Double-team ${esc(nm(S.sim.sides[1 - S.user].star.pid))}</b><div class="seg">${b('dbl', 'true', 'Yes')}${b('dbl', 'false', 'No')}</div></div></div>${scoutHtml()}`;
+  }
+  // live read of the matchup so tactical calls are informed
+  function scoutHtml() {
+    const me = S.sim.sides[S.user], op = S.sim.sides[1 - S.user];
+    const mp = S.sim.profile(S.sim.on(me.idx)), pp = S.sim.profile(S.sim.on(op.idx));
+    const ot = op.tac, nmDef = { man: 'man-to-man', zone: 'a 2-3 zone', press: 'a full-court press' };
+    const plan = GameSim.suggestTactics(me.players.filter(r => !r.out).map(r => r.p), op.players.filter(r => !r.out).map(r => r.p));
+    const tips = [];
+    tips.push(`Your five has <b>${mp.sh}</b> shooter${mp.sh === 1 ? '' : 's'} (${mp.sh >= 4 ? 'great spacing' : mp.sh <= 1 ? 'cramped: drives will struggle' : 'average spacing'}); theirs has <b>${pp.sh}</b>.`);
+    tips.push(`${esc(S.teams[1 - S.user].abbr)} are playing ${nmDef[ot.def]}${ot.dbl ? ', doubling ' + esc(nm(me.star.pid)) : ''}${ot.pace > 0 ? ', pushing the pace' : ot.pace < 0 ? ', slowing it down' : ''}.`);
+    if (ot.def === 'zone') tips.push(mp.sh >= 3 ? 'Their zone invites threes, and you have the shooters to punish it.' : 'Get shooters on the floor to break their zone.');
+    if (ot.def === 'press') tips.push(mp.hnd >= 68 ? 'Your ball-handlers can beat the press for layups.' : 'Their press is a threat: play your best ball-handlers.');
+    if (ot.dbl) tips.push('With the star doubled, his teammates get open looks. Shooters and a passing star punish it.');
+    const avgE = Math.round(S.sim.on(me.idx).reduce((s, r) => s + r.energy, 0) / 5);
+    if (avgE < 70) tips.push(`Your lineup is tiring (energy ${avgE}). A timeout or subs will help.`);
+    if (plan.why.length) tips.push('Assistant suggests: ' + plan.why.map(esc).join('; ') + '.');
+    return `<div class="muted small tips">${tips.map(t => '<div>· ' + t + '</div>').join('')}</div>`;
   }
   ACT.lvTac = (d, el) => {
     const tac = S.sim.sides[S.user].tac;
@@ -706,6 +723,7 @@ const Live = (() => {
     const v = await popup(`<div class="final ${win ? 'win' : 'loss'}"><h1>${win ? 'VICTORY' : 'DEFEAT'}</h1><h2>${esc(S.teams[1].abbr)} ${s.score[1]} — ${esc(S.teams[0].abbr)} ${s.score[0]}${res.ot ? ' (OT)' : ''}</h2>
       ${cl ? `<div>Clutch shots: ${cl}</div>` : ''}
       <div class="grid2"><div><h4>${esc(S.teams[us].abbr)}</h4>${top(us)}</div><div><h4>${esc(S.teams[1 - us].abbr)}</h4>${top(1 - us)}</div></div>
+      ${UI.analysisHtml(gm)}
       <div class="btnrow center"><button class="btn primary big" data-act="lvPopDone" data-v="box">Box score</button><button class="btn big" data-act="lvPopDone" data-v="home">Continue</button></div></div>`, null, 'final');
     close();
     UI.render();

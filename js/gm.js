@@ -19,7 +19,7 @@
         <td><input type="checkbox" data-chg="starter" data-id="${p.id}" ${isSt ? 'checked' : ''} ${t.autoRot ? 'disabled' : ''}></td>
         <td>${head(p, 30)}</td><td>${plink(p)} ${UI.injTag(p)}</td><td>${p.pos}</td><td>${ovr(p.ovr)}</td>
         <td class="mins"><input type="range" min="0" max="48" value="${m}" data-inp="minutes" data-id="${p.id}" ${t.autoRot ? 'disabled' : ''}><b id="m-${p.id}">${m}</b></td>
-        <td>${pg ? U.f1(pg.min) : '-'}</td><td>${p.a.sta}</td></tr>`;
+        <td>${pg ? U.f1(pg.min) : '-'}</td><td>${p.a.sta}</td><td>${legsTag(p)}</td></tr>`;
     }).join('');
     const tac = t.tactics;
     const opt = (k, v, n) => `<option value="${v}" ${String(tac[k]) === String(v) ? 'selected' : ''}>${n}</option>`;
@@ -29,7 +29,8 @@
         <span class="mins-total ${Math.abs(total - 240) > 0 ? 'warn' : 'ok'}" id="mins-total">${total} / 240 min</span>
         <button class="btn sm" data-act="rotAuto">Suggest rotation</button><button class="btn sm" data-act="rotNormalize">Balance to 240</button></div>
         <div class="muted small">Tick 5 starters, then drag the sliders to set target minutes for each player. The engine subs based on these targets, fatigue (stamina), foul trouble and game situation (closers play crunch time; garbage time empties the bench). Injured players are skipped automatically.</div>
-        <table class="tbl rot"><tr><th>Start</th><th></th><th>Player</th><th>Pos</th><th>OVR</th><th>Target minutes</th><th>Actual MPG</th><th>STA</th></tr>${rows}</table></div>
+        <table class="tbl rot"><tr><th>Start</th><th></th><th>Player</th><th>Pos</th><th>OVR</th><th>Target minutes</th><th>Actual MPG</th><th>STA</th><th>Legs</th></tr>${rows}</table></div>
+      ${gamePlanCard()}
       <div class="card"><h3>Team Tactics</h3>
         <div class="form">
           <label>Pace<select data-chg="tac" data-k="pace">${opt('pace', -2, 'Very slow (grind it out)')}${opt('pace', -1, 'Slow')}${opt('pace', 0, 'Normal')}${opt('pace', 1, 'Fast')}${opt('pace', 2, 'Run and gun')}</select></label>
@@ -37,10 +38,59 @@
           <label>Defense<select data-chg="tac" data-k="def">${opt('def', 'man', 'Man-to-man')}${opt('def', 'zone', '2-3 Zone')}${opt('def', 'press', 'Full-court press')}</select></label>
           <label class="switch"><input type="checkbox" data-chg="tacDbl" ${tac.dbl ? 'checked' : ''}> Double-team the opponent's best scorer</label>
         </div>
-        <div class="muted small tips"><b>Tips:</b> Zone protects the rim but gives up threes. The press forces turnovers but tires your players and gives up easy layups. Faster pace = more possessions (good for deeper/better teams). Doubling the star cuts his efficiency but leaves shooters open.</div>
+        <div class="muted small tips"><b>What works depends on who's on the floor:</b>
+          <div>· <b>Spacing:</b> every non-shooter on the floor (3PT under ~72) lets defenders sag into the paint, so drives get harder.</div>
+          <div>· <b>Bomb from three</b> pays off with 4–5 shooters on the floor; with poor shooters it backfires.</div>
+          <div>· <b>Pound it inside</b> works when your bigs out-muscle their rim protector and the floor is spaced. It draws fouls.</div>
+          <div>· <b>Zone</b> is strong against poor-shooting, poor-passing teams and is shredded by good shooters. It also gives up offensive rebounds.</div>
+          <div>· <b>Press</b> needs athletes and depth, and works best against shaky ball-handlers. Otherwise it gives up layups and drains legs.</div>
+          <div>· <b>Fast pace</b> rewards athletic teams with more transition baskets. Slow it down to shorten games (good for underdogs) and save legs.</div>
+          <div>· <b>Doubling</b> a star hurts his efficiency, but punishes you if his teammates can shoot or he can pass out of it.</div></div>
       </div>
       <div class="card"><h3>Depth chart</h3>${['PG', 'SG', 'SF', 'PF', 'C'].map(pos => `<div class="depth"><b>${pos}</b>${r.filter(p => p.pos === pos).map(p => `<span class="${rot.starters.includes(p.id) ? 'st' : ''}">${esc(p.last || p.name)} ${p.ovr}</span>`).join('')}</div>`).join('')}</div>
     </div>`;
+  };
+  function legsTag(p) {
+    const f = L.curFat(p, G().day);
+    if (f < 4) return '<span class="chip good">Fresh</span>';
+    if (f < 10) return `<span class="chip">OK ${Math.round(f)}</span>`;
+    if (f < 17) return `<span class="chip warn">Tired ${Math.round(f)}</span>`;
+    return `<span class="chip bad">Gassed ${Math.round(f)}</span>`;
+  }
+  UI.legsTag = legsTag;
+  // the next game: rest situation, opponent scouting and the assistant coach's plan
+  function nextUserGame() {
+    const g = G(); if (g.phase !== 'regular' && g.phase !== 'playoffs') return null;
+    return g.games.filter(x => !x.played && (x.h === g.userTid || x.a === g.userTid) && x.day >= g.day).sort((a, b) => a.day - b.day)[0] || null;
+  }
+  function gamePlanCard() {
+    const g = G(), nx = nextUserGame(); if (!nx) return '';
+    const tid = g.userTid, oid = nx.h === tid ? nx.a : nx.h, opp = L.team(oid);
+    const rest = L.restInfo(tid, nx), orest = L.restInfo(oid, nx);
+    const plan = GameSim.suggestTactics(L.roster(tid), L.roster(oid), L.team(tid).rotation);
+    const tacName = { pace: { '-2': 'Very slow', '-1': 'Slow', 0: 'Normal', 1: 'Fast', 2: 'Run and gun' }, focus: { balanced: 'Balanced', inside: 'Pound it inside', perimeter: 'Bomb from three', star: 'Feed the star' }, def: { man: 'Man-to-man', zone: '2-3 Zone', press: 'Full-court press' } };
+    const os = L.roster(oid).filter(L.healthy).sort((a, b) => b.ovr - a.ovr).slice(0, 8);
+    const sh = os.filter(GameSim.isShooter).length;
+    const restTxt = r => r.b2b ? `<span class="chip bad">Back-to-back${r.travel ? ' + travel' : ''}</span>` : r.days >= 3 ? `<span class="chip good">${r.days > 8 ? 'Rested' : r.days + ' days rest'}</span>` : `<span class="chip">${r.days} day${r.days > 1 ? 's' : ''} rest</span>`;
+    const tired = L.roster(tid).filter(p => L.healthy(p) && L.curFat(p, nx.day) >= 10 && (L.team(tid).rotation.minutes[p.id] || 0) >= 28);
+    const chem = L.chemistry(tid);
+    return `<div class="card span2"><div class="card-head"><h3>Next game: ${nx.h === tid ? 'vs' : '@'} ${esc(opp.full)} · ${U.fmtDate(L.dateOf(nx.day), { weekday: 'short', month: 'short', day: 'numeric' })}</h3></div>
+      <div class="grid2"><div>
+        <div>Your legs: ${restTxt(rest)} · Theirs: ${restTxt(orest)}</div>
+        <div>Team chemistry: <b class="${chem >= 0.2 ? 'pos' : chem <= -0.2 ? 'neg' : ''}">${chem >= 0.45 ? 'Excellent' : chem >= 0.15 ? 'Good' : chem > -0.15 ? 'Neutral' : chem > -0.45 ? 'Strained' : 'Toxic'}</b></div>
+        ${tired.length ? `<div class="muted small">Heavy legs: ${tired.map(p => esc(p.last || p.name)).join(', ')}. Consider trimming their minutes tonight.</div>` : ''}
+        <div class="muted small">Scouting: ${opp.abbr} have ${sh} reliable shooter${sh === 1 ? '' : 's'} in their top 8 · best player ${esc(os[0] ? os[0].name : '-')} (${os[0] ? os[0].ovr : '-'})</div>
+      </div><div>
+        <div><b>Assistant's game plan</b>: ${tacName.pace[plan.pace]} · ${tacName.focus[plan.focus]} · ${tacName.def[plan.def]}${plan.dbl ? ' · Double their star' : ''}</div>
+        <div class="muted small">${plan.why.length ? plan.why.map(esc).join('; ') : 'No obvious edge: play your normal game.'}</div>
+        <button class="btn sm" data-act="applyPlan">Use this game plan</button>
+      </div></div></div>`;
+  }
+  ACT.applyPlan = () => {
+    const g = G(), nx = nextUserGame(); if (!nx) return;
+    const oid = nx.h === g.userTid ? nx.a : nx.h;
+    const plan = GameSim.suggestTactics(L.roster(g.userTid), L.roster(oid), L.team(g.userTid).rotation); delete plan.why;
+    L.team(g.userTid).tactics = plan; L.save(); render(); toast('Game plan applied.', 'good');
   };
   CHG.autoRot = el => { const t = L.team(G().userTid); t.autoRot = el.checked; if (t.autoRot) t.rotation = L.autoRotation(G().userTid); render(); };
   CHG.starter = el => {
@@ -387,6 +437,7 @@
 
   // ---------- settings ----------
   VIEWS.settings = () => {
+    setTimeout(fillSlots, 0);
     const s = G().settings;
     const sel = (k, opts) => `<select data-chg="setting" data-k="${k}">${opts.map(([v, n]) => `<option value="${v}" ${s[k] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
     return `<div class="card"><h2>Settings</h2><div class="form">
@@ -394,14 +445,46 @@
       <label>Trade AI ${sel('tradeDiff', [['easy', 'Generous'], ['normal', 'Realistic'], ['hard', 'Tough negotiators']])}</label>
       <label>Live match default speed ${sel('liveSpeed', [['1', 'Slow'], ['2', 'Normal'], ['4', 'Fast'], ['hl', 'Highlights only']])}</label>
       <label class="switch"><input type="checkbox" data-chg="pauseEvents" ${s.pauseEvents !== false ? 'checked' : ''}> Pause multi-day sims when a trade offer or player complaint arrives</label>
-      </div><h3>Save data</h3><div class="btnrow">
+      <label class="switch"><input type="checkbox" data-chg="flag" data-k="firing" ${s.firing !== false ? 'checked' : ''}> Ownership can fire me (off = sandbox)</label>
+      <label class="switch"><input type="checkbox" data-chg="flag" data-k="rest" ${s.rest !== false ? 'checked' : ''}> Back-to-backs and travel affect performance</label>
+      </div><h3>Save slots</h3><div id="slots-box" class="muted small">Loading saves…</div>
+      <h3>Save data</h3><div class="btnrow">
       <button class="btn" data-act="save">💾 Save now</button><button class="btn" data-act="exportSave">⬇ Export save</button><button class="btn" data-act="importPaste">⬆ Paste save</button>
       <label class="btn">⬆ Import file<input type="file" accept=".json" data-chg="importSave" hidden></label>
       <button class="btn danger" data-act="newGameConfirm">Start a new game</button></div>
-      <div class="muted small">The game autosaves to this browser after every sim. Export to keep a backup or move it to another device.</div>
+      <div class="muted small">The game autosaves to this browser's database (IndexedDB) after every sim, with an automatic backup at each new phase of the season. Export to move a save to another device.</div>
       <h3>About the data</h3><div class="muted small">Rosters, contracts and injuries: ESPN, ${G().season - 1}-${String(G().season).slice(2)} season. Ratings are derived from real Basketball-Reference stats (2025-26 + 2026-27 to date: BPM, usage, shooting splits, rate stats), mapped onto a 2K-style 0–99 scale. Draft prospects are fictional.</div></div>`;
   };
   CHG.pauseEvents = el => { G().settings.pauseEvents = el.checked; L.save(); };
+  CHG.flag = el => { G().settings[el.dataset.k] = el.checked; L.save(); toast('Saved.'); };
+  // ----- save slots & backups (async: filled in after render) -----
+  async function fillSlots() {
+    const box = document.getElementById('slots-box'); if (!box || typeof Store === 'undefined') return;
+    const slots = await Store.list(), cur = Store.current;
+    const bks = cur ? await Store.backups(cur) : [];
+    const when = t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    box.classList.remove('muted', 'small');
+    box.innerHTML = `<table class="tbl"><tr><th>Save</th><th>Season</th><th>Record</th><th>Last played</th><th></th></tr>${slots.map(m => `<tr class="${m.id === cur ? 'starter' : ''}"><td><b>${esc(m.name)}</b> ${m.id === cur ? '<span class="chip">current</span>' : ''}</td><td>${m.season - 1}-${String(m.season).slice(2)} · ${esc(m.phase)}</td><td>${m.w}-${m.l}</td><td>${when(m.updated)}</td>
+      <td>${m.id === cur ? '' : `<button class="btn sm" data-act="slotLoad" data-id="${m.id}">Load</button><button class="btn sm danger" data-act="slotDel" data-id="${m.id}">Delete</button>`}</td></tr>`).join('')}</table>
+      <div class="btnrow"><button class="btn sm" data-act="backupNow">Back up now</button><button class="btn sm" data-act="saveAsNew">Save as new slot</button></div>
+      ${bks.length ? `<h4>Backups of this save</h4><table class="tbl">${bks.map(b => `<tr><td>${esc(b.label)}</td><td>${when(b.at)}</td><td>${(b.size / 1e6).toFixed(2)} MB</td><td><button class="btn sm" data-act="backupRestore" data-key="${esc(b.key)}">Restore</button></td></tr>`).join('')}</table>` : '<div class="muted small">No backups yet. One is made automatically each time the season moves to a new phase.</div>'}
+      ${Store.idb ? '' : '<div class="muted small">IndexedDB is unavailable in this browser, so saves use limited local storage and backups are off.</div>'}`;
+  }
+  UI.fillSlots = fillSlots;
+  ACT.slotLoad = async d => {
+    if (!(await UI.ask('Load this save? Your current game is saved first.', 'Load save'))) return;
+    L.save(); await Store.flush();
+    const json = await Store.read(d.id); if (!json) return toast('Save not found.', 'bad');
+    Store.setCurrent(d.id); L.load(json); UI.st.calMonth = null; go('home'); toast('Save loaded.', 'good');
+  };
+  ACT.slotDel = async d => { if (!(await UI.ask('Delete this save and its backups permanently?', 'Delete'))) return; await Store.remove(d.id); fillSlots(); toast('Save deleted.'); };
+  ACT.backupNow = async () => { L.save(); await Store.flush(); const ok = await Store.backup(Store.current, L.exportSave(), 'Manual backup'); toast(ok ? 'Backup created.' : 'Backups need IndexedDB.', ok ? 'good' : 'bad'); fillSlots(); };
+  ACT.saveAsNew = async () => { await Store.flush(); Store.setCurrent(Store.newId()); L.save(); await Store.flush(); toast('Saved to a new slot. You are now playing in the copy.', 'good'); fillSlots(); };
+  ACT.backupRestore = async d => {
+    if (!(await UI.ask('Restore this backup? Your current progress in this slot will be replaced.', 'Restore'))) return;
+    const json = await Store.readBackup(d.key); if (!json) return toast('Backup not found.', 'bad');
+    L.load(json); L.save(); UI.st.calMonth = null; go('home'); toast('Backup restored.', 'good');
+  };
   CHG.setting = el => { G().settings[el.dataset.k] = el.value; L.save(); toast('Saved.'); };
   ACT.exportSave = () => {
     modal(`<h2>Export save</h2><div class="muted small">Copy this text and keep it somewhere safe. Paste it into “Import save” to restore.</div><textarea id="exp-txt" class="savebox" readonly>${esc(L.exportSave())}</textarea><div class="btnrow"><button class="btn primary" data-act="copySave">Copy to clipboard</button></div>`);
@@ -410,12 +493,12 @@
   ACT.importPaste = () => {
     modal(`<h2>Import save</h2><div class="muted small">Paste a previously exported save.</div><textarea id="imp-txt" class="savebox"></textarea><div class="btnrow"><button class="btn primary" data-act="doImport">Import</button></div>`);
   };
-  ACT.doImport = () => { try { L.load(document.getElementById('imp-txt').value.trim()); L.save(); closeModal(); go('home'); toast('Save imported.', 'good'); } catch (e) { toast('That text is not a valid save.', 'bad'); } };
+  ACT.doImport = () => { try { if (typeof Store !== 'undefined') Store.setCurrent(Store.newId()); L.load(document.getElementById('imp-txt').value.trim()); L.save(); closeModal(); go('home'); toast('Save imported.', 'good'); } catch (e) { toast('That text is not a valid save.', 'bad'); } };
   CHG.importSave = el => {
     const f = el.files[0]; if (!f) return;
-    const rd = new FileReader(); rd.onload = () => { try { L.load(rd.result); L.save(); go('home'); toast('Save imported.', 'good'); } catch (e) { toast('Could not read that file.', 'bad'); } }; rd.readAsText(f);
+    const rd = new FileReader(); rd.onload = () => { try { if (typeof Store !== 'undefined') Store.setCurrent(Store.newId()); L.load(rd.result); L.save(); go('home'); toast('Save imported.', 'good'); } catch (e) { toast('Could not read that file.', 'bad'); } }; rd.readAsText(f);
   };
-  ACT.newGameConfirm = async () => { if (await UI.ask('Start a new game? Your current save will be overwritten.', 'Start new game')) { L.wipe(); App.newGameScreen(); } };
+  ACT.newGameConfirm = async () => { if (await UI.ask('Start a new game? Your current save stays in its slot; you can load it again from the start screen or Settings.', 'Start new game')) { L.save(); if (typeof Store !== 'undefined') { await Store.flush(); Store.setCurrent(null); } App.newGameScreen(); } };
   ACT.save = () => { const ok = L.save(); toast(ok ? 'Game saved.' : 'Save failed (storage full?) — try exporting.', ok ? 'good' : 'bad'); };
 
   // ---------- sim controls ----------

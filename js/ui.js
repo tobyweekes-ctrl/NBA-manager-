@@ -83,7 +83,8 @@ const UI = (() => {
   }
   function modal(html, cls) {
     const root = $('#modal-root');
-    root.innerHTML = `<div class="modal-bg" data-act="closeModal"><div class="modal ${cls || ''}"><button class="x" data-act="closeModal" aria-label="Close">✕</button>${html}</div></div>`;
+    const locked = /\blocked\b/.test(cls || '');
+    root.innerHTML = `<div class="modal-bg" ${locked ? '' : 'data-act="closeModal"'}><div class="modal ${cls || ''}">${locked ? '' : '<button class="x" data-act="closeModal" aria-label="Close">✕</button>'}${html}</div></div>`;
   }
   function ask(msg, yes) {
     return new Promise(res => {
@@ -145,6 +146,7 @@ const UI = (() => {
     const html = fn(st.arg);
     shell();
     $('#main').innerHTML = html;
+    if (G().fired && !document.querySelector('#modal-root .fired')) firedModal();
   }
   function go(v, arg) { st.view = v; st.arg = arg; render(); window.scrollTo(0, 0); }
   ACT.go = d => go(d.v, d.arg);
@@ -329,9 +331,27 @@ const UI = (() => {
       return `<h4>${logo(t, 22)} ${esc(t.full)}</h4><table class="tbl box"><tr><th>Player</th><th>MIN</th><th>PTS</th><th>FG</th><th>3P</th><th>FT</th><th>REB</th><th>AST</th><th>STL</th><th>BLK</th><th>TO</th><th>PF</th><th>+/-</th></tr>${rows}
         <tr class="tot"><td>Team</td><td></td><td>${tot[2]}</td><td>${tot[3]}-${tot[4]} (${U.pct(tot[3], tot[4])}%)</td><td>${tot[5]}-${tot[6]}</td><td>${tot[7]}-${tot[8]}</td><td>${tot[9] + tot[10]}</td><td>${tot[11]}</td><td>${tot[12]}</td><td>${tot[13]}</td><td>${tot[14]}</td><td>${tot[15]}</td><td></td></tr></table>`;
     };
-    modal(`<h2>${esc(A.full)} ${g.as} @ ${esc(H.full)} ${g.hs}${g.ot ? ' (OT)' : ''}</h2><div class="muted">${U.fmtDate(L.dateOf(g.day), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}${g.po ? ' · ' + poLabel(g) : ''}</div>${qh}${side(g.box && g.box[1], A)}${side(g.box && g.box[0], H)}`, 'wide');
+    const me = g.h === G().userTid || g.a === G().userTid;
+    modal(`<h2>${esc(A.full)} ${g.as} @ ${esc(H.full)} ${g.hs}${g.ot ? ' (OT)' : ''}</h2><div class="muted">${U.fmtDate(L.dateOf(g.day), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}${g.po ? ' · ' + poLabel(g) : ''}</div>${qh}${me ? analysisHtml(g) : ''}${side(g.box && g.box[1], A)}${side(g.box && g.box[0], H)}`, 'wide');
   }
   ACT.box = d => boxScore(+d.gid);
+  function analysisHtml(g) {
+    const a = X.analyze(g); if (!a) return '';
+    return `<div class="ana ${a.won ? 'won' : 'lost'}"><h4>Post-game analysis: ${esc(a.headline)}</h4>
+      <table class="tbl"><tr><th>Four factors</th><th>${esc(a.usAbbr)}</th><th>${esc(a.themAbbr)}</th><th>Point swing</th></tr>${a.factors.map(f => `<tr><td>${f.k}</td><td>${f.us}</td><td>${f.them}</td><td class="imp ${f.pts > 0 ? 'pos' : f.pts < 0 ? 'neg' : ''}">${f.pts > 0 ? '+' : ''}${f.pts}</td></tr>`).join('')}</table>
+      ${a.notes.length ? `<ul>${a.notes.map(n => `<li class="${n[0] > 0 ? 'g' : n[0] < 0 ? 'b' : ''}">${esc(n[1])}</li>`).join('')}</ul>` : ''}
+      ${a.pog ? `<div class="muted small">Player of the game: ${esc(a.pog)}</div>` : ''}</div>`;
+  }
+  // ---------- fired ----------
+  function firedModal() {
+    const g = G(); if (!g.fired) return;
+    const jobs = g.fired.offers.map(tid => { const t = L.team(tid); return `<div class="tcard" style="--tc:${t.color}">${logo(t, 40)}<div style="flex:1"><b>${esc(t.full)}</b><div class="muted small">Team OVR ${L.teamOvr(tid).toFixed(1)} · Payroll ${U.money(L.payroll(tid))}</div></div><button class="btn primary sm" data-act="takeJob" data-tid="${tid}">Accept</button></div>`; }).join('');
+    modal(`<div class="fired"><h1>You're fired</h1><p>Ownership has lost confidence in you after the ${g.fired.season - 1}-${String(g.fired.season).slice(2)} season. Other front offices still want to talk. These struggling franchises are offering you their GM job:</p>
+      <div class="jobs">${jobs}</div>
+      <div class="btnrow"><button class="btn" data-act="ignoreFiring">Stay anyway (turns on sandbox mode)</button></div></div>`, 'locked');
+  }
+  ACT.takeJob = d => { L.changeTeam(+d.tid, 'fired'); L.save(); closeModal(); st.calMonth = null; go('home'); toast(`Welcome to the ${L.team(+d.tid).full}!`, 'good'); };
+  ACT.ignoreFiring = () => { const g = G(); g.fired = null; g.settings.firing = false; L.save(); closeModal(); render(); toast('Sandbox mode: ownership can no longer fire you.'); };
 
   // ---------- roster ----------
   VIEWS.roster = (tidArg) => {
@@ -716,5 +736,5 @@ const UI = (() => {
   document.addEventListener('change', e => { const el = e.target.closest('[data-chg]'); if (el && CHG[el.dataset.chg]) CHG[el.dataset.chg](el, e); });
   document.addEventListener('input', e => { const el = e.target.closest('[data-inp]'); if (el && CHG[el.dataset.inp]) CHG[el.dataset.inp](el, e); });
 
-  return { ask, st, ACT, CHG, VIEWS, render, go, shell, modal, closeModal, toast, logo, head, ovr, plink, tlink, injTag, tagsFor, moodTag, perGame, rec, boxScore, playerModal, poLabel, table, tabs, icon, tvBar, prospectRange, offerCard, $ };
+  return { ask, st, ACT, CHG, VIEWS, render, go, shell, modal, closeModal, toast, logo, head, ovr, plink, tlink, injTag, tagsFor, moodTag, perGame, rec, boxScore, analysisHtml, playerModal, poLabel, table, tabs, icon, tvBar, prospectRange, offerCard, $ };
 })();

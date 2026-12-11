@@ -36,6 +36,7 @@ const L = (() => {
     genPicks(G.season); genPicks(G.season + 1);
     G.draftClass = genDraftClass(G.season);
     rebuildMap(); bump();
+    G.talentBase = talentSnapshot();
     if (typeof X !== 'undefined') X.newSeasonSetup(true);
     news(`Welcome, GM of the ${team(userTid).full}! The ${D.seasonLabel} season tips off ${U.fmtDate(G.start, { month: 'long', day: 'numeric' })}.`, 'big');
     return G;
@@ -61,7 +62,7 @@ const L = (() => {
     while (st.filter(isB).length > 3) { const out = st.slice().reverse().find(isB); const cand = bench.find(p => !isB(p)); if (!cand) break; st[st.indexOf(out)] = cand; bench.splice(bench.indexOf(cand), 1, out); }
     bench.sort((a, b) => b.ovr - a.ovr);
     const minutes = {};
-    st.forEach(p => minutes[p.id] = U.clamp(Math.round(29 + (p.ovr - 76) * 0.55), 24, 37));
+    st.forEach(p => minutes[p.id] = U.clamp(Math.round(29 + (p.ovr - 76) * 0.5), 24, 36));
     const bm = [24, 20, 16, 13, 8, 0, 0, 0, 0, 0, 0, 0, 0];
     bench.forEach((p, i) => minutes[p.id] = bm[i] || 0);
     roster(tid).filter(p => !healthy(p)).forEach(p => minutes[p.id] = 0);
@@ -71,7 +72,7 @@ const L = (() => {
     let guard = 0;
     while (sum !== 240 && guard++ < 500) {
       const id = ids[guard % ids.length];
-      if (sum > 240 && minutes[id] > 6) { minutes[id]--; sum--; } else if (sum < 240 && minutes[id] < 38) { minutes[id]++; sum++; }
+      if (sum > 240 && minutes[id] > 6) { minutes[id]--; sum--; } else if (sum < 240 && minutes[id] < 36) { minutes[id]++; sum++; }
     }
     return { starters: st.map(p => p.id), minutes };
   }
@@ -196,11 +197,49 @@ const L = (() => {
 
   // ---------- simulation ----------
   function teamPlayersForGame(tid) { return roster(tid); }
+  // ---------- rest, fatigue & chemistry ----------
+  const FAT_DECAY = 7;
+  function curFat(p, day) { return Math.max(0, (p.fat || 0) - Math.max(0, day - (p.fatDay ?? day)) * FAT_DECAY); }
+  function restInfo(tid, g) {
+    const t = team(tid), lg = t.lastG;
+    if (!lg || lg.season !== G.season) return { days: 9, b2b: false, travel: false };
+    const days = g.day - lg.day;
+    return { days, b2b: days === 1, travel: days === 1 && lg.tid !== g.h, last: lg };
+  }
+  // team chemistry: morale of the rotation (-1..1)
+  function chemistry(tid) {
+    const r = roster(tid).filter(healthy).sort((a, b) => b.ovr - a.ovr).slice(0, 9);
+    if (!r.length) return 0;
+    const m = r.reduce((s, p) => s + (p.mood ?? 65), 0) / r.length;
+    const req = r.filter(p => p.tradeReq).length;
+    return U.clamp((m - 60) / 28 - req * 0.15, -1, 1);
+  }
+  function loadManage(tid, rest) {
+    // AI teams sit tired veterans on the second night of a back-to-back
+    const rot = team(tid).rotation; if (!rot || !rest.b2b || G.phase === 'playoffs') return [];
+    const sat = [];
+    for (const p of roster(tid).filter(healthy)) {
+      if (!rot.minutes[p.id]) continue;
+      const risk = (p.age >= 33 ? 0.3 : p.age >= 31 ? 0.12 : 0.02) + (p.fat >= 10 ? 0.1 : 0) + (p.ovr >= 85 ? 0.05 : 0);
+      if (sat.length < 2 && U.chance(risk)) { sat.push(p); rot.minutes[p.id] = 0; rot.starters = rot.starters.filter(id => id !== p.id); }
+    }
+    return sat;
+  }
   function makeSim(g, opts) {
     for (const tid of [g.h, g.a]) if (!isUser(tid) || team(tid).autoRot) team(tid).rotation = autoRotation(tid); else sanitizeRotation(tid);
+    const rest = {}, sat = {};
+    for (const tid of [g.h, g.a]) {
+      rest[tid] = restInfo(tid, g);
+      roster(tid).forEach(p => { p.fat = Math.round(curFat(p, g.day) * 10) / 10; p.fatDay = g.day; });
+      if (!isUser(tid) || (team(tid).autoRot && G.settings.loadMgmt !== false)) sat[tid] = loadManage(tid, rest[tid]);
+      // AI game plans adapt to the opponent
+      if (!isUser(tid) && !G.settings.noAiTac) { const s = GameSim.suggestTactics(roster(tid), roster(tid === g.h ? g.a : g.h), team(tid).rotation); delete s.why; team(tid).tactics = s; }
+    }
+    if (G.settings.rest === false) { rest[g.h] = {}; rest[g.a] = {}; }
+    g.rest = [rest[g.h].b2b ? 1 : 0, rest[g.a].b2b ? 1 : 0];
     return new GameSim(Object.assign({
-      home: { team: team(g.h), players: teamPlayersForGame(g.h) },
-      away: { team: team(g.a), players: teamPlayersForGame(g.a) },
+      home: { team: team(g.h), players: teamPlayersForGame(g.h), rest: rest[g.h], chem: chemistry(g.h), sat: sat[g.h] },
+      away: { team: team(g.a), players: teamPlayersForGame(g.a), rest: rest[g.a], chem: chemistry(g.a), sat: sat[g.a] },
       userSide: g.h === G.userTid ? 0 : g.a === G.userTid ? 1 : -1,
       playoffs: !!g.po,
     }, opts || {}));
@@ -219,6 +258,14 @@ const L = (() => {
       const ts = (G.tstats[sk] = G.tstats[sk] || {}), T0 = ts[tid] = ts[tid] || { g: 0, pts: 0, opp: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, orb: 0, drb: 0, ast: 0, stl: 0, blk: 0, tov: 0, oreb: 0, ofga: 0, ofgm: 0, otpa: 0, otpm: 0, otov: 0 };
       T0.g++;
       lines.forEach(l => { for (const k of ['pts', 'fgm', 'fga', 'tpm', 'tpa', 'ftm', 'fta', 'orb', 'drb', 'ast', 'stl', 'blk', 'tov']) T0[k] += l[k]; });
+      // carry fatigue: heavy minutes (and age) wear players down
+      lines.forEach(l => {
+        const p = P(l.pid); if (!p) return;
+        const f0 = curFat(p, g.day), min = l.sec / 60;
+        p.fat = Math.round(U.clamp(f0 + Math.max(0, min - 14) * 0.5 * (1 + Math.max(0, p.age - 30) * 0.06), 0, 30) * 10) / 10; p.fatDay = g.day;
+      });
+      team(tid).lastG = { day: g.day, season: G.season, tid: g.h };
+      if (tid === G.userTid && res.tstats) g.ana = res.tstats.map(x => ({ fb: x.fb, fbPts: x.fbPts, paint: x.paint, tf: x.tovForced, tac: x.tac, legs: x.legs, chem: Math.round(x.chem * 100) / 100 }));
       res.box[1 - side].forEach(l => { T0.opp += l.pts; T0.ofga += l.fga; T0.ofgm += l.fgm; T0.otpa += l.tpa; T0.otpm += l.tpm; T0.otov += l.tov; T0.oreb += l.orb + l.drb; });
     });
     // compact box: keep all for user games, top line otherwise (full box kept while recent)
@@ -524,12 +571,31 @@ const L = (() => {
     news(`Draft lottery: ${team(lotOrder[0]).full} win the #1 pick!${up && up.pick <= 14 ? ` Your pick: #${up.pick}.` : ''}`, 'big');
     G.scoutPts += 10;
   }
+  // keep league talent level steady across decades: the top 390 players' mean and the 90+ club stay near day one
+  function talentSnapshot() {
+    const act = G.players.filter(p => p.tid >= 0).sort((a, b) => b.ovr - a.ovr).slice(0, 390);
+    return { mean: act.reduce((s, p) => s + p.ovr, 0) / (act.length || 1), n90: act.filter(p => p.ovr >= 90).length, n80: act.filter(p => p.ovr >= 80).length };
+  }
+  function shiftPlayer(p, d) { p.ovr = U.clamp(p.ovr + d, 40, 99); p.pot = Math.max(p.ovr, U.clamp(p.pot + d, 40, 99)); for (const k in p.a) if (k !== 'sta') p.a[k] = U.clamp(p.a[k] + d, 25, 99); }
+  function stabilizeTalent() {
+    const base = G.talentBase; if (!base) return;
+    const act = G.players.filter(p => p.tid >= -1 && !p.retired);
+    // trim an over-crowded 90+ club (oldest first)
+    const elite = act.filter(p => p.ovr >= 90).sort((a, b) => b.age - a.age || a.ovr - b.ovr);
+    let extra = elite.length - (base.n90 + 2);
+    for (const p of elite) { if (extra <= 0) break; shiftPlayer(p, -U.ri(1, 2)); if (p.ovr < 90) extra--; }
+    // lift (or lower) the middle class so the league average doesn't drift
+    const cur = talentSnapshot();
+    const d = U.clamp(Math.round((base.mean - cur.mean) * 0.8), -2, 3);
+    if (d) act.forEach(p => { const w = p.ovr < 72 ? 1 : p.ovr < 80 ? 0.5 : 0; if (U.chance(w)) shiftPlayer(p, d); });
+  }
   function progressPlayer(p) {
     p.age++;
     let d;
-    if (p.age <= 21) d = U.gauss(4, 3); else if (p.age <= 24) d = U.gauss(2.5, 2.5); else if (p.age <= 27) d = U.gauss(0.8, 2);
+    if (p.age <= 21) d = U.gauss(3, 3); else if (p.age <= 24) d = U.gauss(1.6, 2.5); else if (p.age <= 27) d = U.gauss(0.2, 2);
     else if (p.age <= 30) d = U.gauss(-0.5, 2); else if (p.age <= 33) d = U.gauss(-2.2, 2); else d = U.gauss(-4, 2.5);
     if (p.age <= 25 && p.ovr + d > p.pot) d = Math.max(0, p.pot - p.ovr) + U.gauss(0, 1);
+    if (d > 0) d *= p.ovr >= 90 ? 0.35 : p.ovr >= 85 ? 0.6 : 1; // the last few points are the hardest
     d = Math.round(d);
     const nv = U.clamp(p.ovr + d, 40, 99);
     const delta = nv - p.ovr;
@@ -663,6 +729,7 @@ const L = (() => {
       const r = roster(tid).sort((a, b) => playerValue(a) - playerValue(b));
       while (r.length > 15) { const p = r.shift(); p.tid = -1; }
     });
+    stabilizeTalent();
     G.season++;
     G.start = (G.season - 1) + '-10-20';
     G.day = 0; G.phase = 'regular';
@@ -695,6 +762,9 @@ const L = (() => {
 
   // ---------- save/load ----------
   function save() {
+    if (typeof Store !== 'undefined' && Store.ready) {
+      try { const s = Object.assign({}, G); delete s.pmap; delete s.byDay; Store.save(G, JSON.stringify(s)); return true; } catch (e) { console.error(e); return false; }
+    }
     try {
       const s = Object.assign({}, G); delete s.pmap; delete s.byDay;
       localStorage.setItem(SAVE_KEY, JSON.stringify(s));
@@ -714,7 +784,28 @@ const L = (() => {
     G.inbox = G.inbox || []; G.offers = G.offers || []; G.transactions = G.transactions || []; G.board = G.board || []; G.tstats = G.tstats || {};
     G.players.forEach(p => { if (p.mood == null) p.mood = p.morale != null ? p.morale : 65; delete p.morale; if (p.signedDay == null) p.signedDay = -99; if (p.tid === -2 && typeof X !== 'undefined') X.enrichProspect(p); });
     if (!G.owner && typeof X !== 'undefined') X.newSeasonSetup(true, true);
-    G.v = 2;
+    if (!G.talentBase) G.talentBase = talentSnapshot();
+    G.v = 3;
+  }
+  // ---------- getting fired / changing jobs ----------
+  function jobOffers() {
+    const ranks = G.teams.map((t, i) => ({ i, o: teamOvr(i) })).filter(x => x.i !== G.userTid).sort((a, b) => a.o - b.o);
+    return ranks.slice(0, 8).sort(() => U.r(-1, 1)).slice(0, 3).map(x => x.i);
+  }
+  function changeTeam(tid, reason) {
+    const old = G.userTid;
+    G.career = G.career || [];
+    G.career.push({ tid: old, to: G.season, reason: reason || 'left' });
+    team(old).autoRot = true; team(old).rotation = autoRotation(old);
+    G.userTid = tid;
+    team(tid).autoRot = true; team(tid).rotation = autoRotation(tid);
+    G.offers = []; G.board = []; G.fired = null;
+    roster(tid).forEach(p => { p.promise = null; });
+    if (G.owner) { G.owner.conf = 55; G.owner.history = []; }
+    if (typeof X !== 'undefined') X.newSeasonSetup(false);
+    news(`You have been hired as GM of the ${team(tid).full}.`, 'big');
+    inbox('owner', `Welcome to the ${team(tid).full}`, `Ownership has handed you the keys. Your predecessor left a ${teamOvr(tid).toFixed(1)} OVR roster. Expectations are modest, for now.`);
+    bump();
   }
   function hasSave() { try { return !!localStorage.getItem(SAVE_KEY); } catch (e) { return false; } }
   function wipe() { try { localStorage.removeItem(SAVE_KEY); } catch (e) { } G = null; }
@@ -722,6 +813,7 @@ const L = (() => {
 
   return {
     get G() { return G; }, CAP, TAX, APRON, APRON1, APRON2, MIN_SAL, inbox, bump, moodMult, prefYears, progressPlayer, ROSTER_MAX, ROSTER_MIN,
+    curFat, restInfo, chemistry, talentSnapshot, jobOffers, changeTeam,
     newGame, team, P, roster, payroll, dateOf, seasonKey, standings, confRank, autoRotation, sanitizeRotation, makeSim, applyResult,
     simDay, endDay, gamesOn, userGameOn, teamOvr, playerValue, pickValue, evaluateTrade, executeTrade, teamPicks, pickLabel,
     prospects, scout, draftPlayer, aiDraftPick, draftDone, finishDraft, resign, offerAccepted, askFor, startFreeAgency, freeAgents,
